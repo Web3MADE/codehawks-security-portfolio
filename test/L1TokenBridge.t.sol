@@ -106,7 +106,7 @@ contract L1BossBridgeTest is Test {
         token.approve(address(tokenBridge), amount);
 
         vm.expectRevert(Pausable.EnforcedPause.selector);
-        tokenBridge.depositTokensToL2(user, userInL2, amount);
+        tokenBridge.depositTokensToL2(userInL2, amount);
         vm.stopPrank();
     }
 
@@ -117,7 +117,7 @@ contract L1BossBridgeTest is Test {
 
         vm.expectEmit(address(tokenBridge));
         emit Deposit(user, userInL2, amount);
-        tokenBridge.depositTokensToL2(user, userInL2, amount);
+        tokenBridge.depositTokensToL2(userInL2, amount);
 
         assertEq(token.balanceOf(address(tokenBridge)), 0);
         assertEq(token.balanceOf(address(vault)), amount);
@@ -131,7 +131,7 @@ contract L1BossBridgeTest is Test {
         token.approve(address(tokenBridge), amount);
 
         vm.expectRevert(L1BossBridge.L1BossBridge__DepositLimitReached.selector);
-        tokenBridge.depositTokensToL2(user, userInL2, amount);
+        tokenBridge.depositTokensToL2(userInL2, amount);
         vm.stopPrank();
     }
 
@@ -141,7 +141,7 @@ contract L1BossBridgeTest is Test {
         uint256 userInitialBalance = token.balanceOf(address(user));
 
         token.approve(address(tokenBridge), depositAmount);
-        tokenBridge.depositTokensToL2(user, userInL2, depositAmount);
+        tokenBridge.depositTokensToL2(userInL2, depositAmount);
 
         assertEq(token.balanceOf(address(vault)), depositAmount);
         assertEq(token.balanceOf(address(user)), userInitialBalance - depositAmount);
@@ -159,7 +159,7 @@ contract L1BossBridgeTest is Test {
         uint256 userInitialBalance = token.balanceOf(address(user));
 
         token.approve(address(tokenBridge), depositAmount);
-        tokenBridge.depositTokensToL2(user, userInL2, depositAmount);
+        tokenBridge.depositTokensToL2(userInL2, depositAmount);
 
         assertEq(token.balanceOf(address(vault)), depositAmount);
         assertEq(token.balanceOf(address(user)), userInitialBalance - depositAmount);
@@ -176,7 +176,7 @@ contract L1BossBridgeTest is Test {
         uint256 depositAmount = 10e18;
 
         token.approve(address(tokenBridge), depositAmount);
-        tokenBridge.depositTokensToL2(user, userInL2, depositAmount);
+        tokenBridge.depositTokensToL2(userInL2, depositAmount);
         uint8 v = 0;
         bytes32 r = 0;
         bytes32 s = 0;
@@ -190,7 +190,7 @@ contract L1BossBridgeTest is Test {
         uint256 depositAmount = 10e18;
 
         token.approve(address(tokenBridge), depositAmount);
-        tokenBridge.depositTokensToL2(user, userInL2, depositAmount);
+        tokenBridge.depositTokensToL2(userInL2, depositAmount);
 
         (uint8 v, bytes32 r, bytes32 s) = _signMessage(_getTokenWithdrawalMessage(user, depositAmount), operator.key);
         vm.startPrank(tokenBridge.owner());
@@ -222,5 +222,66 @@ contract L1BossBridgeTest is Test {
         returns (uint8 v, bytes32 r, bytes32 s)
     {
         return vm.sign(privateKey, MessageHashUtils.toEthSignedMessageHash(keccak256(message)));
+    }
+
+    function testStealApprovedTokensOfOtherUsers() public {
+      vm.prank(user);
+      token.approve(address(tokenBridge), type(uint256).max);
+
+      uint256 depositAmount = token.balanceOf(user);
+      address attacker = makeAddr("attacker");
+      vm.startPrank(attacker);
+      vm.expectEmit(address(tokenBridge));
+      emit Deposit(user, attacker, depositAmount);
+      // vault still receives tokens, but the event emitted
+      // states the attacker is the "l2Recipient" 
+      // attacker would gain the tokens on the Layer 2
+      tokenBridge.depositTokensToL2(attacker, depositAmount);
+
+      assertEq(token.balanceOf(user), 0);
+      assertEq(token.balanceOf(address(vault)), depositAmount);
+
+    }
+    // since there's no nonce (or other replay-check mechanism) check on the validity of signature
+    // a replay attack can drain the vault of its funds
+    function testSignatureReplay() public {
+      uint256 vaultInitialBalance = 1000e18;
+      uint256 attackerInitialBalance = 100e18;
+      address attacker = makeAddr("attacker");
+      address attackerInL2 = makeAddr("attackerInL2");
+
+      deal(address(token), address(vault), vaultInitialBalance);
+      deal(address(token), address(attacker), attackerInitialBalance);
+
+      // attacker deposits tokens to L2
+      vm.startPrank(attacker);
+      token.approve(address(tokenBridge), type(uint256).max);
+      tokenBridge.depositTokensToL2(
+        attackerInL2,
+        attackerInitialBalance
+      );
+
+      // Operator signs withdrawal.
+      (uint8 v, bytes32 r, bytes32 s) =
+        _signMessage(_getTokenWithdrawalMessage(
+          attacker,
+          attackerInitialBalance
+        ),
+        operator.key
+        );
+        // attacker can reuse the signature and drain the vault.
+        vm.expectRevert(); // Note: Nonce check prevents this replay hack
+        tokenBridge.withdrawTokensToL1(
+          attacker,
+          attackerInitialBalance,
+          v,
+          r,
+          s
+        );
+        // assertEq(
+        //   token.balanceOf(address(attacker)),
+        //   attackerInitialBalance
+        // );
+        // assertEq(token.balanceOf(address(vault)), vaultInitialBalance);
     }
 }

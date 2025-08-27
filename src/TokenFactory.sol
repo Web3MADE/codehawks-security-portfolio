@@ -21,7 +21,9 @@ contract TokenFactory is Ownable {
      * @param contractBytecode The bytecode of the new token
      */
     function deployToken(string memory symbol, bytes memory contractBytecode) public onlyOwner returns (address addr) {
+      // q knownIssue, but this could be ANY contractBytecode - such as a weird/non-valid ERC20
         assembly {
+          // @audit-high this wont work on zksync-era
             addr := create(0, add(contractBytecode, 0x20), mload(contractBytecode))
         }
         s_tokenToAddress[symbol] = addr;

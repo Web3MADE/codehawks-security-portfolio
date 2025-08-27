@@ -21,23 +21,31 @@ import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.s
 import { MessageHashUtils } from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 import { ECDSA } from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import { Address } from "@openzeppelin/contracts/utils/Address.sol";
+
 
 import { L1Vault } from "./L1Vault.sol";
 
 contract L1BossBridge is Ownable, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
+    using Address for address; // Utility/library for safe address function calls
 
-    uint256 public DEPOSIT_LIMIT = 100_000 ether;
+    // @audit-info should be immutable
+    uint256 public DEPOSIT_LIMIT = 100_000 ether; // 100_000e18
+
+    mapping(address => uint256) public nonces; // track per-signer nonces
+
 
     IERC20 public immutable token;
     L1Vault public immutable vault;
-    mapping(address account => bool isSigner) public signers;
+    mapping(address account => bool isSigner) public signers; // e multiple signers can exist
 
     error L1BossBridge__DepositLimitReached();
     error L1BossBridge__Unauthorized();
     error L1BossBridge__CallFailed();
 
     event Deposit(address from, address to, uint256 amount);
+    event WithdrawTokensToL1(address from, address to, uint256 amount);
 
     constructor(IERC20 _token) Ownable(msg.sender) {
         token = _token;
@@ -53,7 +61,7 @@ contract L1BossBridge is Ownable, Pausable, ReentrancyGuard {
     function unpause() external onlyOwner {
         _unpause();
     }
-
+    // @audit-low/medium - owner can still setSigner when contract is not paused
     function setSigner(address account, bool enabled) external onlyOwner {
         signers[account] = enabled;
     }
@@ -67,14 +75,25 @@ contract L1BossBridge is Ownable, Pausable, ReentrancyGuard {
      * @param l2Recipient The address of the user who will receive the tokens on L2
      * @param amount The amount of tokens to deposit
      */
-    function depositTokensToL2(address from, address l2Recipient, uint256 amount) external whenNotPaused {
+    // @audit-high if a user approves the bridge, anyone can steal their funds
+    // IMPACT = high, LIKELIHOOD = high
+    // @audit-high2 Because the vault approve dthe bridge
+    // anyone can be the l2Recipient, and "steal" from the vault
+    // minting infinite tokens on the layer 2
+    function depositTokensToL2(address l2Recipient, uint256 amount) external whenNotPaused {
+      // @audit-high DoS if limit already reached and attacker spams this function - nobody can use contract
+      /**
+       * TODO: add deposit fee to prevent DoS/bridge being blocked
+       * */
+        
         if (token.balanceOf(address(vault)) + amount > DEPOSIT_LIMIT) {
             revert L1BossBridge__DepositLimitReached();
         }
-        token.safeTransferFrom(from, address(vault), amount);
+        token.safeTransferFrom(msg.sender, address(vault), amount);
 
         // Our off-chain service picks up this event and mints the corresponding tokens on L2
-        emit Deposit(from, l2Recipient, amount);
+        // @audit-info should follow CEI (before safeTranserFrom)
+        emit Deposit(msg.sender, l2Recipient, amount);
     }
 
     /*
@@ -88,39 +107,99 @@ contract L1BossBridge is Ownable, Pausable, ReentrancyGuard {
      * @param r The r value of the signature
      * @param s The s value of the signature
      */
+    // 1. user signs a message (eth_sign) generating an ECDSA signature on the secp256k1 curve
+    // 2. The signature is usually returned as 65 bytes [r = 32 bytes, s = 32 bytes, v = 1 byte]
+    // r = x-coordinate of a point on the elliptic curve, derived during signing
+    // s = proof scalar that ties the message, your private key, and r together.abi
+    // v = recovery ID that tells the EVM which one of the two possible public keys to recover from r, s
+    // v = 0 or 1 (since EIP-155)
+    // messageHash = keccak256 hash of signed data
+    // singatures are verified with ecrecover(messageHash, v ,r ,s) returns original address that signed message
     function withdrawTokensToL1(address to, uint256 amount, uint8 v, bytes32 r, bytes32 s) external {
-        sendToL1(
+        _sendToL1(
             v,
             r,
             s,
-            abi.encode(
-                address(token),
-                0, // value
-                abi.encodeCall(IERC20.transferFrom, (address(vault), to, amount))
+            abi.encode( // encode the message as bytes
+                address(token),  // token to transfer
+                0, // value is 0 because it's an ERC20, not ether transfer
+                abi.encodeCall(IERC20.transferFrom, (address(vault), to, amount)) // 
             )
         );
     }
 
     /*
      * @notice This is the function responsible for withdrawing ETH from L2 to L1.
-     *
+     *  q - wrapper function says this is responsible for transfering tokens, but THIS function says for transferring eth
      * @param v The v value of the signature
      * @param r The r value of the signature
      * @param s The s value of the signature
      * @param message The message/data to be sent to L1 (can be blank)
+     *    // Create hash of payload + nonce
+     * we need to include the nonce in the wrapper function - change this to private
+        bytes32 messageHash = keccak256(
+            abi.encodePacked(address(this), signer, nonce, data)
+        ).toEthSignedMessageHash();
      */
-    function sendToL1(uint8 v, bytes32 r, bytes32 s, bytes memory message) public nonReentrant whenNotPaused {
-        address signer = ECDSA.recover(MessageHashUtils.toEthSignedMessageHash(keccak256(message)), v, r, s);
+    // @audit-why have as public if it's meant to be used private/internally?
+    function _sendToL1(uint8 v, bytes32 r, bytes32 s, bytes memory message) private nonReentrant whenNotPaused {
+      // TODO: understand ECDSA recover method
+      // TODO: understand MessageHashUtils from OpenZeppelin
 
-        if (!signers[signer]) {
-            revert L1BossBridge__Unauthorized();
-        }
+      // Step 1: first recover signer from the message (without nonce) 
+      // Note: this is a non-standard way of verifying signatures, EIP-712 is gives a structure
+      address tempSigner = ECDSA.recover(
+          MessageHashUtils.toEthSignedMessageHash(keccak256(message)),
+          v, r, s
+      );
+      require(tempSigner != address(0), "bad sig");
 
-        (address target, uint256 value, bytes memory data) = abi.decode(message, (address, uint256, bytes));
+      // Step 2: get this signer’s current nonce
+      uint256 currentNonce = nonces[tempSigner];
 
-        (bool success,) = target.call{ value: value }(data);
-        if (!success) {
-            revert L1BossBridge__CallFailed();
-        }
+      // Step 3: build the hash that *should* have been signed
+      bytes32 fullHash = keccak256(
+          abi.encodePacked(address(this), message, currentNonce)
+      );
+
+      address signer = ECDSA.recover(
+          MessageHashUtils.toEthSignedMessageHash(fullHash),
+          v, r, s
+      );
+      require(signer == tempSigner, "invalid nonce/sig");
+
+      // Step 4: increment nonce for this signer
+      nonces[signer] = currentNonce + 1;
+
+      // Step 5: decode and call target
+      (address target, uint256 value, bytes memory data) =
+          abi.decode(message, (address, uint256, bytes));
+
+      
+      // q what is this low-level call SUPPOSED to do? What contract/where/why? - approve token vault
+      // @audit-high, this could call L1Vault approveTo - allowing anyone to drain the vault
+      // q how to prevent gas bombs? (use OpenZeppelin lib?)
+
+      /**
+       * @dev I assume this is supposed to withdraw from L1vault, so will hardcode this
+       * since allowing the caller to define is a high-finding exploit, they can drain vault
+       * bytes memory returndata = Address.functionCall(target, data);
+       */
+
+      /**
+       * The purpose of this function is to withdraw tokens from L2 vault to L1
+       * Event should be emitted FIRST (CEI) so L2 can lock tokens
+       * L1 tokens should be transferred to the target
+       * 
+       * 
+       *     function transferFrom(address from, address to, uint256 value) public virtual returns (bool) {
+      */
+      emit WithdrawTokensToL1(address(vault), target, value);
+      // TODO: unit test this works as expected
+      token.safeTransferFrom(address(vault), target, value);
+      // if (!success) {
+      //     revert L1BossBridge__CallFailed();
+      // }
+      // @audit-medium no withdrawal event
     }
 }

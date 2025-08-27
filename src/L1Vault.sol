@@ -10,13 +10,17 @@ import { Ownable } from "@openzeppelin/contracts/access/Ownable.sol";
 /// @notice It will approve the bridge to move money in and out of this contract
 /// @notice It's owner should be the bridge
 contract L1Vault is Ownable {
+  // @audit-high no user deposits tracked, so can withdraw infinite.
     IERC20 public token;
-
+    // e set owner as msg.sender
+    // q could we have address check for L1BossBridge.sol?
+    // it could be set as a constant in the contract? 
     constructor(IERC20 _token) Ownable(msg.sender) {
         token = _token;
     }
 
     function approveTo(address target, uint256 amount) external onlyOwner {
+       // @audit-low this shoudl check return value of approve.
         token.approve(target, amount);
     }
 }

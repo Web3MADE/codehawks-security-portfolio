@@ -5,6 +5,57 @@
 - [] Perform Invariant testing for L1-L2 bridges
 
 
+### Zksync local bridge setup
+
+1. install foundryup-zksync
+
+```bash
+curl -L https://raw.githubusercontent.com/matter-labs/foundry-zksync/main/install-foundry-zksync | bash
+```
+
+2. Run forge build --zksync
+- emits in zkout/
+
+Differences between EVM and EraVM
+- EraVM is designed to SPECIFICALLY run the State Transition Function (STF) - bital for producing proofs of correct execution in a rollup context. 
+- Zk
+
+
+### More notes on ZkSync
+
+[Has an Ethereum interpreter to run naive Ethereum contracts without compatibility issues](https://docs.zksync.io/zksync-protocol/evm-interpreter/overview)
+
+A State Transition Function is a function that maps the system states 
+at 2 adjacent time slots. Indicating how the system state changes with each action taken. It plays a crucial role in modelling the evolution of system states in response to different actions.
+
+The State transition function is the rule that determines how the global blockchain state changes when a transaction is executed - this ensures that all valid clients/VMs agree on exactly how to move from one valid state to another.
+
+The EraVM STF is provable - meaning its execution can be expressed as a sequence of alegbraic constraints inside a zk-SNARK/zk-STARK proof system.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 ### Invariant notes
 
 define invariants: parts of the system/protcool/smart contract that must always hold true regardless of state changes or interactions with external systems.

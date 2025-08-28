@@ -2,6 +2,7 @@
 pragma solidity 0.8.20;
 
 import { Ownable } from "@openzeppelin/contracts/access/Ownable.sol";
+import { L1Token } from "./L1Token.sol";
 
 /* 
 * @title TokenFactory
@@ -18,15 +19,14 @@ contract TokenFactory is Ownable {
     /*
      * @dev Deploys a new ERC20 contract
      * @param symbol The symbol of the new token
-     * @param contractBytecode The bytecode of the new token
+     * @param name of the token contract
      */
-    function deployToken(string memory symbol, bytes memory contractBytecode) public onlyOwner returns (address addr) {
-      // q knownIssue, but this could be ANY contractBytecode - such as a weird/non-valid ERC20
-        assembly {
-          // @audit-high this wont work on zksync-era
-            addr := create(0, add(contractBytecode, 0x20), mload(contractBytecode))
-        }
-        s_tokenToAddress[symbol] = addr;
+    function deployToken(string memory symbol) public onlyOwner returns (address addr) {
+      L1Token token = new L1Token();
+
+      addr = address(token);
+      s_tokenToAddress[symbol] = addr;
+
         emit TokenDeployed(symbol, addr);
     }
 

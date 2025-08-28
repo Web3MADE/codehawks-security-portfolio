@@ -16,7 +16,7 @@ contract TokenFactoryTest is Test {
 
     function testAddToken() public {
         vm.prank(owner);
-        address tokenAddress = tokenFactory.deployToken("TEST", type(L1Token).creationCode);
+        address tokenAddress = tokenFactory.deployToken("TEST");
         assertEq(tokenFactory.getTokenAddressFromSymbol("TEST"), tokenAddress);
     }
 }

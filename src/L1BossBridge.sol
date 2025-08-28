@@ -158,6 +158,7 @@ contract L1BossBridge is Ownable, Pausable, ReentrancyGuard {
       uint256 currentNonce = nonces[tempSigner];
 
       // Step 3: build the hash that *should* have been signed
+      // Note: inefficient hashing mechanism, use inline assembly
       bytes32 fullHash = keccak256(
           abi.encodePacked(address(this), message, currentNonce)
       );
